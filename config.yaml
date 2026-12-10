@@ -1,0 +1,51 @@
+camera:
+  default_source: 0        # 0 = webcam; path string for video file
+  frame_width: 640
+  frame_height: 480
+  fps_target: 15
+
+detection:
+  min_detection_confidence: 0.5
+  min_tracking_confidence: 0.5
+  max_faces: 30
+
+head_pose:
+  front_yaw_threshold: 25        # degrees
+  side_yaw_threshold: 35
+  down_pitch_threshold: 20       # positive = looking down
+  up_pitch_threshold: -15        # negative = looking up
+
+eye:
+  ear_threshold: 0.20            # eye aspect ratio below this = possibly closed
+  smoothing_window: 5            # frames
+
+tracking:
+  max_lost_frames: 30            # frames before ID considered gone (~2 s at 15 fps)
+  iou_threshold: 0.3
+
+activity_thresholds:
+  head_down_observation_sec: 30
+  head_down_warning_sec: 90
+  head_down_sustained_sec: 180
+
+attendance:
+  min_presence_sec: 10           # ignore fleeting detections
+  reappearance_window_sec: 120   # re-link lost ID within this window
+
+alerts:
+  cooldown_sec: 60               # min seconds between same-type alerts for same ID
+  head_down_trigger_sec: 90
+  drowsy_trigger_sec: 30         # repeated eye-close events
+
+mlflow:
+  tracking_uri: mlruns
+  experiment_name: ClassWatch-Activity-Classifier
+
+database:
+  path: data/classwatch.db
+
+face_recognition:
+  enabled: false
+  confidence_threshold: 0.5
+  exit_timeout_sec: 30
+  max_students: 100
