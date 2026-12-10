@@ -168,62 +168,74 @@ class _VideoProcessor:
         self.session_id  = None
         self._last_db_obs = time.monotonic()
         self._obs_interval = 5.0
+        self._state_lock = threading.Lock()
+        self.latest_faces = []
+        self.last_error = None
+
+    def get_status(self):
+        """Return callback state safely to the Streamlit script thread."""
+        with self._state_lock:
+            return list(self.latest_faces), self.last_error
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
         img = frame.to_ndarray(format="bgr24")
+        try:
+            faces = process_frame(img, self.tracker)
+            active_ids = [f.tracking_id for f in faces]
+            self.attend_mgr.update(active_ids)
 
-        faces = process_frame(img, self.tracker)
-        active_ids = [f.tracking_id for f in faces]
-        self.attend_mgr.update(active_ids)
-
-        states = {}
-        for f in faces:
-            state = self.act_monitor.update(
-                f.tracking_id, f.head_direction,
-                f.eye_state, f.confidence, f.ear,
-            )
-            states[f.tracking_id] = state
-            self.alert_mgr.evaluate(
-                tracking_id    = f.tracking_id,
-                head_direction = f.head_direction,
-                eye_state      = f.eye_state,
-                activity       = state.activity,
-                head_down_sec  = state.head_down_total_sec,
-                eye_close_count= state.eye_close_count,
-                db_insert_fn   = insert_alert if self.session_id else None,
-                session_id     = self.session_id,
-            )
-
-        self.act_monitor.remove_lost(set(active_ids))
-
-        now = time.monotonic()
-        if self.session_id and (now - self._last_db_obs) >= self._obs_interval:
-            self._last_db_obs = now
+            states = {}
             for f in faces:
-                st_obj = states.get(f.tracking_id)
-                p_obj  = self.attend_mgr.participants.get(f.tracking_id)
-                if st_obj and p_obj:
-                    try:
-                        insert_observation(
-                            session_id=self.session_id, tracking_id=f.tracking_id,
-                            head_direction=f.head_direction, eye_state=f.eye_state,
-                            activity=st_obj.activity, confidence=f.confidence,
-                            db_path=DB_PATH,
-                        )
-                        upsert_participant(
-                            session_id=self.session_id, tracking_id=f.tracking_id,
-                            total_present_sec=p_obj.presence_sec,
-                            attendance_status=p_obj.status, db_path=DB_PATH,
-                        )
-                    except Exception:
-                        pass
+                state = self.act_monitor.update(
+                    f.tracking_id, f.head_direction,
+                    f.eye_state, f.confidence, f.ear,
+                )
+                states[f.tracking_id] = state
+                self.alert_mgr.evaluate(
+                    tracking_id=f.tracking_id,
+                    head_direction=f.head_direction,
+                    eye_state=f.eye_state,
+                    activity=state.activity,
+                    head_down_sec=state.head_down_total_sec,
+                    eye_close_count=state.eye_close_count,
+                    db_insert_fn=insert_alert if self.session_id else None,
+                    session_id=self.session_id,
+                )
 
-        # Store for dashboard tabs
-        annotated = annotate_frame(img, faces)
-        st.session_state["latest_frame"] = annotated
-        st.session_state["latest_faces"] = faces
+            self.act_monitor.remove_lost(set(active_ids))
 
-        return av.VideoFrame.from_ndarray(annotated, format="bgr24")
+            now = time.monotonic()
+            if self.session_id and (now - self._last_db_obs) >= self._obs_interval:
+                self._last_db_obs = now
+                for f in faces:
+                    st_obj = states.get(f.tracking_id)
+                    p_obj = self.attend_mgr.participants.get(f.tracking_id)
+                    if st_obj and p_obj:
+                        try:
+                            insert_observation(
+                                session_id=self.session_id, tracking_id=f.tracking_id,
+                                head_direction=f.head_direction, eye_state=f.eye_state,
+                                activity=st_obj.activity, confidence=f.confidence,
+                                db_path=DB_PATH,
+                            )
+                            upsert_participant(
+                                session_id=self.session_id, tracking_id=f.tracking_id,
+                                total_present_sec=p_obj.presence_sec,
+                                attendance_status=p_obj.status, db_path=DB_PATH,
+                            )
+                        except Exception:
+                            pass
+
+            annotated = annotate_frame(img, faces)
+            with self._state_lock:
+                self.latest_faces = list(faces)
+                self.last_error = None
+            return av.VideoFrame.from_ndarray(annotated, format="bgr24")
+        except Exception as exc:
+            # Keep sending the live camera image if inference or annotation fails.
+            with self._state_lock:
+                self.last_error = f"{type(exc).__name__}: {exc}"
+            return av.VideoFrame.from_ndarray(img, format="bgr24")
 
 
 # ── Background worker for video file / local webcam ──────────────────────────
@@ -632,23 +644,15 @@ with tab1:
             st.session_state["alert_mgr"]        = vp.alert_mgr
             vp.session_id = st.session_state.get("session_id")
 
-        col_stats = st.columns([1])[0]
-        faces = st.session_state.get("latest_faces", [])
-        st.metric("People detected", len(faces))
+        @st.fragment(run_every="1s")
+        def _render_camera_status():
+            vp = ctx.video_processor
+            faces, error = vp.get_status() if vp else ([], None)
+            st.metric("People detected", len(faces))
+            if error:
+                st.warning(f"Video is live, but face processing failed: {error}")
 
-        act_monitor = st.session_state.get("activity_monitor")
-        if act_monitor and faces:
-            act_counts = {}
-            for f_obj in faces:
-                state = act_monitor.states.get(f_obj.tracking_id)
-                if state:
-                    act_counts[state.activity] = act_counts.get(state.activity, 0) + 1
-            if act_counts:
-                st.markdown("**Activity breakdown**")
-                icons = {"Active-looking":"🟢","Looking away":"🟡","Head down":"🔴",
-                         "Possible drowsiness":"🔴","Unknown":"⚫"}
-                for act, cnt in sorted(act_counts.items()):
-                    st.write(f"{icons.get(act,'⚫')} {act}: **{cnt}**")
+        _render_camera_status()
 
     elif st.session_state["running"]:
         _sync_shared()
