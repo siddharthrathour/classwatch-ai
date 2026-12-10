@@ -187,7 +187,7 @@ git push -u origin main
 
 ## Cloud Deployment (Streamlit Community Cloud)
 
-> Free public link — works on any device including smartboards.
+> Public link works from any device. Browser camera connections may need a TURN relay depending on the device's network.
 
 1. Push repo to GitHub (steps above)
 2. Go to **https://share.streamlit.io**
@@ -197,7 +197,19 @@ git push -u origin main
 6. Click **Deploy**
 7. Get your public link: `https://YOUR_USERNAME-classwatch-ai-app-XXXX.streamlit.app`
 
-**Browser camera works** on the cloud via WebRTC — no installation needed on any device.
+**Browser camera** uses WebRTC; on Streamlit Community Cloud, some networks require TURN relay credentials.
+
+### Enable reliable browser camera connections
+
+1. Create a Cloudflare Realtime TURN key in the Cloudflare dashboard. Cloudflare offers a free monthly relay allowance; relay traffic beyond that allowance may be billable.
+2. In Streamlit Community Cloud, open the app's **Settings → Secrets** and add:
+
+   ```toml
+   CLOUDFLARE_TURN_KEY_ID = "your-turn-key-id"
+   CLOUDFLARE_TURN_KEY_API_TOKEN = "your-turn-api-token"
+   ```
+
+3. Save the secrets and reboot the app. The app fetches short-lived ICE credentials server-side; do not put TURN keys in GitHub or share them publicly.
 
 **Workarounds for cloud deployment:**
 1. **Video file upload:** Upload a pre-recorded video file through the Streamlit file uploader (requires a minor app modification to accept uploaded files via `st.file_uploader`).

@@ -20,8 +20,10 @@ import queue
 import av
 import cv2
 import numpy as np
+import requests
 import pandas as pd
 import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 from streamlit_webrtc import webrtc_streamer, WebRtcMode, RTCConfiguration
 import yaml
 
@@ -83,14 +85,45 @@ Path("reports").mkdir(exist_ok=True)
 Path("data/labelled").mkdir(exist_ok=True)
 init_db(DB_PATH)
 
-# ── STUN/TURN config for WebRTC (uses free Google STUN) ──────────────────────
+# ── STUN/TURN config for WebRTC ──────────────────────────────────────────────
 
-RTC_CONFIG = RTCConfiguration({
-    "iceServers": [
-        {"urls": ["stun:stun.l.google.com:19302"]},
-        {"urls": ["stun:stun1.l.google.com:19302"]},
-    ]
-})
+@st.cache_data(ttl=3600, show_spinner=False)
+def _get_cloudflare_ice_servers(key_id: str, api_token: str) -> list:
+    """Fetch short-lived TURN credentials without exposing them to app users."""
+    response = requests.post(
+        f"https://rtc.live.cloudflare.com/v1/turn/keys/{key_id}/credentials/generate-ice-servers",
+        headers={"Authorization": f"Bearer {api_token}"},
+        json={"ttl": 7200},
+        timeout=10,
+    )
+    response.raise_for_status()
+    return response.json()["iceServers"]
+
+
+def _build_rtc_config():
+    fallback = RTCConfiguration({
+        "iceServers": [
+            {"urls": ["stun:stun.l.google.com:19302"]},
+            {"urls": ["stun:stun1.l.google.com:19302"]},
+        ]
+    })
+    try:
+        key_id = st.secrets.get("CLOUDFLARE_TURN_KEY_ID")
+        api_token = st.secrets.get("CLOUDFLARE_TURN_KEY_API_TOKEN")
+    except StreamlitSecretNotFoundError:
+        return fallback, False, False
+
+    if not key_id or not api_token:
+        return fallback, False, False
+
+    try:
+        ice_servers = _get_cloudflare_ice_servers(key_id, api_token)
+    except (requests.RequestException, KeyError, ValueError):
+        return fallback, False, True
+    return RTCConfiguration({"iceServers": ice_servers}), True, False
+
+
+RTC_CONFIG, TURN_ENABLED, TURN_CONFIG_ERROR = _build_rtc_config()
 
 # ── Session-state initialisation ──────────────────────────────────────────────
 
@@ -554,6 +587,18 @@ with tab1:
 
     if "Browser Camera" in input_mode:
         st.info("📷 Allow camera access when prompted. Detection starts automatically.")
+
+        if TURN_CONFIG_ERROR:
+            st.warning(
+                "Cloudflare TURN credentials could not be loaded. Check the "
+                "CLOUDFLARE_TURN_KEY_ID and CLOUDFLARE_TURN_KEY_API_TOKEN "
+                "values in Streamlit app secrets."
+            )
+        elif not TURN_ENABLED:
+            st.caption(
+                "If the camera connection times out on your network, configure "
+                "Cloudflare TURN credentials in Streamlit app secrets."
+            )
 
         # Initialise session objects for WebRTC mode on first use
         if st.session_state.get("session_id") is None:
