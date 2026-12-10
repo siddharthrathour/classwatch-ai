@@ -16,6 +16,8 @@ build/
 !models/face_landmarker.task
 # Temp files
 *.txt
+!requirements.txt
+!packages.txt
 fix_warnings.py
 git_setup.py
 git_push.py
